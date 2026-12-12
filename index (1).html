@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<title>Chai Catch</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;user-select:none}
+  html,body{width:100%;height:100%;overflow:hidden;background:#1a120d;font-family:system-ui,-apple-system,sans-serif;color:#fff7eb}
+  canvas{display:block;width:100%;height:100%;touch-action:none}
+  #hud{position:fixed;top:14px;left:14px;right:14px;display:flex;justify-content:space-between;align-items:center;pointer-events:none;font-weight:700}
+  .pill{background:rgba(26,18,13,.72);border:1px solid rgba(255,214,153,.28);padding:8px 12px;border-radius:999px;font-size:15px}
+  #soundBtn{pointer-events:auto;cursor:pointer;color:#fff7eb}
+  #panel{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;padding:20px;background:rgba(18,12,9,.68)}
+  #card{width:min(360px,100%);background:#261a13;border:1px solid rgba(255,214,153,.3);border-radius:18px;padding:22px;text-align:center}
+  h1{font-size:28px;margin-bottom:8px;color:#ffd08a}
+  p{font-size:15px;line-height:1.45;color:#f3dfc6;margin-bottom:16px}
+  button.play{width:100%;padding:13px 16px;border:0;border-radius:12px;background:#f59e0b;color:#1a120d;font-size:17px;font-weight:800;cursor:pointer}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud">
+  <div class="pill" id="scorePill">0 · x1</div>
+  <div class="pill" id="timePill">45s</div>
+  <button class="pill" id="soundBtn" type="button">Sound: ON</button>
+</div>
+<div id="panel">
+  <div id="card">
+    <h1 id="title">Chai Catch</h1>
+    <p id="desc">Tap ya Space dabao jab ghoomti hui dhaar kulhad ke upar ho. Beech mein girao toh heat badhti hai; 3 baar chhooke toh round khatam.</p>
+    <button class="play" id="playBtn" type="button">Play</button>
+  </div>
+</div>
+<script>
+(() => {
+  const canvas = document.getElementById("c");
+  const ctx = canvas.getContext("2d");
+  const scorePill = document.getElementById("scorePill");
+  const timePill = document.getElementById("timePill");
+  const soundBtn = document.getElementById("soundBtn");
+  const panel = document.getElementById("panel");
+  const titleEl = document.getElementById("title");
+  const descEl = document.getElementById("desc");
+  const playBtn = document.getElementById("playBtn");
+
+  let w = 0, h = 0, dpr = 1;
+  let audioOn = true, audioCtx = null;
+  let state = "menu";
+  let score = 0, best = 0, streak = 0, misses = 0, timeLeft = 45;
+  let kettleX = 0.5, kettleDir = 1, kettleSpeed = 0.55;
+  let cupX = 0.5, cupW = 0.16;
+  let drops = [], pops = [];
+  let last = 0, cooldown = 0, shake = 0;
+
+  try { best = Number(localStorage.getItem("chai_catch_best") || 0) || 0; } catch (_) {}
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    w = window.innerWidth;
+    h = window.innerHeight;
+    canvas.width = Math.floor(w * dpr);
+    canvas.height = Math.floor(h * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  window.addEventListener("resize", resize);
+  resize();
+
+  function tone(freq, dur, type = "sine", vol = 0.08) {
+    if (!audioOn) return;
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) audioCtx = new AC();
+    }
+    if (!audioCtx) return;
+    if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+    const now = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, now);
+    gain.gain.setValueAtTime(vol, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start(now);
+    osc.stop(now + dur);
+  }
+
+  function newCup() {
+    cupX = 0.18 + Math.random() * 0.64;
+    cupW = Math.max(0.105, 0.165 - Math.min(score, 40) * 0.0012);
+  }
+
+  function start() {
+    state = "play";
+    score = 0;
+    streak = 0;
+    misses = 0;
+    timeLeft = 45;
+    kettleX = 0.5;
+    kettleDir = 1;
+    kettleSpeed = 0.52;
+    drops = [];
+    pops = [];
+    cooldown = 0;
+    shake = 0;
+    newCup();
+    panel.style.display = "none";
+    tone(440, 0.09, "triangle");
+  }
+
+  function endGame(reason) {
+    state = "over";
+    if (score > best) {
+      best = score;
+      try { localStorage.setItem("chai_catch_best", String(best)); } catch (_) {}
+    }
+    titleEl.textContent = "Score: " + score;
+    descEl.textContent = reason + " Best: " + best + ". Dobara try karo.";
+    playBtn.textContent = "Play Again";
+    panel.style.display = "flex";
+    tone(190, 0.22, "sawtooth", 0.07);
+  }
+
+  function addPop(x, y, text, color) {
+    pops.push({ x, y, text, color, life: 0.7 });
+  }
+
+  function pour() {
+    if (state !== "play" || cooldown > 0) return;
+    cooldown = 0.2;
+    drops.push({ x: kettleX, y: 0.22, vy: 1.35 });
+    tone(520, 0.05, "sine", 0.05);
+  }
+
+  soundBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    audioOn = !audioOn;
+    soundBtn.textContent = audioOn ? "Sound: ON" : "Sound: OFF";
+  });
+
+  playBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    start();
+  });
+
+  canvas.addEventListener("pointerdown", () => pour());
+  window.addEventListener("keydown", (e) => {
+    if (e.code === "Space" || e.code === "ArrowDown" || e.code === "Enter") {
+      e.preventDefault();
+      if (state === "play") pour();
+      else start();
+    }
+  });
+
+  function update(dt) {
+    if (cooldown > 0) cooldown -= dt;
+    if (shake > 0) shake = Math.max(0, shake - dt * 3);
+
+    if (state === "play") {
+      timeLeft -= dt;
+      if (timeLeft <= 0) {
+        timeLeft = 0;
+        endGame("Time up!");
+        return;
+      }
+      kettleSpeed = 0.52 + Math.min(score, 45) * 0.015;
+      kettleX += kettleDir * kettleSpeed * dt;
+      if (kettleX > 0.88) { kettleX = 0.88; kettleDir = -1; }
+      if (kettleX < 0.12) { kettleX = 0.12; kettleDir = 1; }
+
+      const cupY = 0.8;
+      for (let i = drops.length - 1; i >= 0; i--) {
+        const d = drops[i];
+        d.y += d.vy * dt;
+        d.vy += 1.6 * dt;
+        if (d.y >= cupY) {
+          const dist = Math.abs(d.x - cupX);
+          if (dist <= cupW * 0.5) {
+            streak += 1;
+            const mult = Math.min(5, 1 + Math.floor(streak / 3));
+            const perfect = dist <= cupW * 0.18;
+            const pts = (perfect ? 2 : 1) * mult;
+            score += pts;
+            if (perfect) timeLeft = Math.min(45, timeLeft + 1.2);
+            addPop(d.x * w, cupY * h - 22, perfect ? "PERFECT +" + pts : "+" + pts, perfect ? "#fde047" : "#86efac");
+            tone(perfect ? 760 : 600, 0.09, "triangle");
+            newCup();
+          } else {
+            streak = 0;
+            misses += 1;
+            shake = 1;
+            addPop(d.x * w, cupY * h - 18, "SPILL", "#fca5a5");
+            tone(160, 0.14, "sawtooth", 0.06);
+            if (misses >= 3) {
+              drops.splice(i, 1);
+              endGame("3 spills!");
+              return;
+            }
+          }
+          drops.splice(i, 1);
+        }
+      }
+    }
+
+    for (let i = pops.length - 1; i >= 0; i--) {
+      pops[i].y -= 38 * dt;
+      pops[i].life -= dt;
+      if (pops[i].life <= 0) pops.splice(i, 1);
+    }
+
+    const mult = Math.min(5, 1 + Math.floor(streak / 3));
+    scorePill.textContent = score + " · x" + mult + " · " + "●".repeat(3 - misses) + "○".repeat(misses);
+    timePill.textContent = Math.ceil(timeLeft) + "s";
+  }
+
+  function draw() {
+    ctx.save();
+    if (shake > 0) ctx.translate((Math.random() - 0.5) * 8 * shake, (Math.random() - 0.5) * 8 * shake);
+
+    const g = ctx.createLinearGradient(0, 0, 0, h);
+    g.addColorStop(0, "#2b1b12");
+    g.addColorStop(1, "#140d09");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.fillStyle = "#3a2519";
+    ctx.fillRect(0, h * 0.84, w, h * 0.16);
+
+    const kx = kettleX * w, ky = h * 0.18;
+    ctx.fillStyle = "#d97706";
+    ctx.beginPath();
+    ctx.roundRect(kx - 28, ky - 18, 56, 34, 10);
+    ctx.fill();
+    ctx.fillStyle = "#fde68a";
+    ctx.fillRect(kx - 5, ky + 16, 10, 14);
+
+    const cx = cupX * w, cy = h * 0.8, cw = cupW * w, ch = 46;
+    ctx.fillStyle = "#b45309";
+    ctx.beginPath();
+    ctx.moveTo(cx - cw * 0.5, cy);
+    ctx.lineTo(cx + cw * 0.5, cy);
+    ctx.lineTo(cx + cw * 0.36, cy + ch);
+    ctx.lineTo(cx - cw * 0.36, cy + ch);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = "#fde047";
+    ctx.fillRect(cx - cw * 0.18, cy, cw * 0.36, 5);
+
+    ctx.fillStyle = "#f59e0b";
+    for (const d of drops) {
+      ctx.beginPath();
+      ctx.roundRect(d.x * w - 5, d.y * h - 18, 10, 28, 5);
+      ctx.fill();
+    }
+
+    ctx.font = "800 16px system-ui,sans-serif";
+    ctx.textAlign = "center";
+    for (const p of pops) {
+      ctx.globalAlpha = Math.max(0, p.life / 0.7);
+      ctx.fillStyle = p.color;
+      ctx.fillText(p.text, p.x, p.y);
+    }
+    ctx.restore();
+  }
+
+  function loop(ts) {
+    if (!last) last = ts;
+    const dt = Math.min(0.05, (ts - last) / 1000);
+    last = ts;
+    update(dt);
+    draw();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
